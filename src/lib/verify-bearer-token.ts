@@ -4,6 +4,7 @@ import {
   extractBearerToken,
   verifyServiceAccountToken,
   isValidTokenFormat,
+  computeTokenLookup,
 } from './service-account-tokens'
 
 export interface ServiceAccountAuth {
@@ -13,10 +14,23 @@ export interface ServiceAccountAuth {
   createdById: string
 }
 
+const accountSelect = {
+  id: true,
+  name: true,
+  tokenHash: true,
+  scopes: true,
+  createdById: true,
+} as const
+
 /**
  * Verify a bearer token from the Authorization header
  * Returns service account details if valid, null otherwise
- * 
+ *
+ * Looks the account up by `tokenLookup` (SHA-256 of the token) and still
+ * bcrypt-verifies it. Accounts created before `tokenLookup` existed have it
+ * null: only when the lookup finds no row are those scanned, and a match
+ * backfills its `tokenLookup` so the scan shrinks over time.
+ *
  * Also updates the lastUsedAt timestamp for the service account
  */
 export async function verifyBearerToken(
@@ -34,40 +48,35 @@ export async function verifyBearerToken(
   }
   
   try {
-    // Find all non-revoked service accounts
-    // We need to check all of them since we only store hashes
-    const serviceAccounts = await prisma.serviceAccount.findMany({
-      where: { revoked: false },
-      select: {
-        id: true,
-        name: true,
-        tokenHash: true,
-        scopes: true,
-        createdById: true,
-      },
+    const tokenLookup = computeTokenLookup(token)
+
+    const indexed = await prisma.serviceAccount.findUnique({
+      where: { tokenLookup },
+      select: { ...accountSelect, revoked: true },
+    })
+
+    // A lookup hit decides the outcome: never fall through to the legacy scan
+    if (indexed) {
+      if (indexed.revoked || !(await verifyServiceAccountToken(token, indexed.tokenHash))) {
+        return null
+      }
+      return authenticated(indexed, { lastUsedAt: new Date() })
+    }
+
+    // Legacy accounts without a tokenLookup: we need to check each hash
+    const legacyAccounts = await prisma.serviceAccount.findMany({
+      where: { revoked: false, tokenLookup: null },
+      select: accountSelect,
     })
     
-    // Check each account's hash
-    for (const account of serviceAccounts) {
-      const isValid = await verifyServiceAccountToken(token, account.tokenHash)
-      
-      if (isValid) {
-        // Update last used timestamp (fire-and-forget, non-blocking)
-        prisma.serviceAccount
-          .update({
-            where: { id: account.id },
-            data: { lastUsedAt: new Date() },
-          })
-          .catch((error) => {
-            console.error('Failed to update service account lastUsedAt:', error)
-          })
-        
-        return {
-          serviceAccountId: account.id,
-          name: account.name,
-          scopes: account.scopes,
-          createdById: account.createdById,
-        }
+    for (const account of legacyAccounts) {
+      if (await verifyServiceAccountToken(token, account.tokenHash)) {
+        // Awaited (unlike lastUsedAt): if a serverless instance froze before it ran,
+        // the account would stay in this scan forever.
+        await prisma.serviceAccount
+          .update({ where: { id: account.id }, data: { tokenLookup } })
+          .catch((error) => console.error('Failed to backfill service account tokenLookup:', error))
+        return authenticated(account, { lastUsedAt: new Date() })
       }
     }
     
@@ -76,6 +85,25 @@ export async function verifyBearerToken(
   } catch (error) {
     console.error('Error verifying bearer token:', error)
     return null
+  }
+}
+
+function authenticated(
+  account: { id: string; name: string; scopes: string[]; createdById: string },
+  update: { lastUsedAt: Date }
+): ServiceAccountAuth {
+  // Fire-and-forget, non-blocking
+  prisma.serviceAccount
+    .update({ where: { id: account.id }, data: update })
+    .catch((error) => {
+      console.error('Failed to update service account after authentication:', error)
+    })
+
+  return {
+    serviceAccountId: account.id,
+    name: account.name,
+    scopes: account.scopes,
+    createdById: account.createdById,
   }
 }
 

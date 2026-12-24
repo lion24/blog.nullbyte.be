@@ -4,6 +4,7 @@ import {
   requireAdminScope,
   assertPostPermission,
   postWriteWhere,
+  canCreateTags,
   isRecordNotFoundError,
   UnauthorizedError,
   ForbiddenError,
@@ -11,6 +12,8 @@ import {
 import { ErrorCode, createErrorResponse } from '@/lib/errors'
 import { generateUniqueSlug } from '@/lib/slug'
 import { resolveCategoryIds, resolveTagIds } from '@/lib/post-relations'
+import { MissingTagScopeError } from '@/lib/post-permissions'
+import { validatePostInput } from '@/lib/post-input'
 
 /**
  * GET /api/admin/posts/[id]
@@ -91,6 +94,15 @@ export async function PUT(
     }
 
     const body = await request.json()
+
+    const invalid = validatePostInput(body)
+    if (invalid) {
+      return NextResponse.json(
+        createErrorResponse(ErrorCode.INVALID_INPUT, invalid),
+        { status: 400 }
+      )
+    }
+
     const { title, content, excerpt, featuredImage, published, tags, categories } = body
 
     // Scoped tokens need posts:publish to touch a published post or change its status
@@ -105,10 +117,11 @@ export async function PUT(
     // Resolve tag/category names to IDs first (case-insensitive on name, with
     // slug fallback). Using `set: [...]` below replaces the post's relations
     // in one update, so the previous "first disconnect all, then reconnect"
-    // two-step is unnecessary.
+    // two-step is unnecessary. Tokens need tags:write to create new ones.
+    const allowCreate = canCreateTags(session)
     const [tagIds, categoryIds] = await Promise.all([
-      resolveTagIds(tags),
-      resolveCategoryIds(categories),
+      resolveTagIds(tags, { allowCreate }),
+      resolveCategoryIds(categories, { allowCreate }),
     ])
 
     const updatedPost = await prisma.post.update({
@@ -144,6 +157,12 @@ export async function PUT(
     if (error instanceof ForbiddenError) {
       return NextResponse.json(
         createErrorResponse(error.code, error.message),
+        { status: 403 }
+      )
+    }
+    if (error instanceof MissingTagScopeError) {
+      return NextResponse.json(
+        createErrorResponse(ErrorCode.FORBIDDEN, error.message),
         { status: 403 }
       )
     }

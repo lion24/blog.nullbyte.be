@@ -1,5 +1,7 @@
+import { createHash } from 'crypto'
 import {
   generateServiceAccountToken,
+  computeTokenLookup,
   verifyServiceAccountToken,
   extractBearerToken,
   isValidTokenFormat,
@@ -13,6 +15,14 @@ describe('service-account-tokens', () => {
       expect(token).toMatch(/^sa_[0-9a-f]{64}$/)
       expect(tokenHash).toBeTruthy()
       expect(tokenHash).not.toBe(token)
+    })
+
+    it('should return the SHA-256 of the token as tokenLookup', async () => {
+      const { token, tokenLookup } = await generateServiceAccountToken()
+
+      expect(tokenLookup).toMatch(/^[0-9a-f]{64}$/)
+      expect(tokenLookup).toBe(createHash('sha256').update(token).digest('hex'))
+      expect(computeTokenLookup(token)).toBe(tokenLookup)
     })
 
     it('should generate unique tokens', async () => {

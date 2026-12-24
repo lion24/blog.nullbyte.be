@@ -4,6 +4,7 @@ import { registerBlogTools } from './blog-tools'
 import { prisma } from '@/lib/prisma'
 import { generateUniqueSlug } from '@/lib/slug'
 import { resolveCategoryIds, resolveTagIds } from '@/lib/post-relations'
+import { MissingTagScopeError } from '@/lib/post-permissions'
 
 jest.mock('@/lib/prisma', () => ({
   prisma: {
@@ -166,6 +167,8 @@ describe('registerBlogTools', () => {
       expect(schema.safeParse({ ...base, featuredImage: 'javascript:alert(1)' }).success).toBe(false)
       expect(schema.safeParse({ ...base, featuredImage: 'http://example.com/a.png' }).success).toBe(false)
       expect(schema.safeParse({ ...base, featuredImage: 'https://example.com/a.png' }).success).toBe(true)
+      expect(schema.safeParse({ ...base, featuredImage: ' https://example.com/a.png' }).success).toBe(false)
+      expect(schema.safeParse({ ...base, featuredImage: 'https:example.com/a.png' }).success).toBe(false)
       expect(schema.safeParse({ ...base, tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }).success).toBe(false)
       expect(schema.safeParse({ ...base, title: 'x'.repeat(201) }).success).toBe(false)
     })
@@ -212,6 +215,26 @@ describe('registerBlogTools', () => {
       )
     })
 
+    it('lets only tokens with tags:write create new tags and categories', async () => {
+      await call('create_post', { title: 'Hello', content: '# Hello', tags: ['ts'] }, authInfo(DRAFTS_ONLY))
+      expect(resolveTagIds).toHaveBeenLastCalledWith(['ts'], { allowCreate: false })
+      expect(resolveCategoryIds).toHaveBeenLastCalledWith(undefined, { allowCreate: false })
+
+      await call('create_post', { title: 'Hello', content: '# Hello', tags: ['ts'] }, authInfo([...DRAFTS_ONLY, 'tags:write']))
+      expect(resolveTagIds).toHaveBeenLastCalledWith(['ts'], { allowCreate: true })
+    })
+
+    it('returns a tool error naming tags:write for a new tag, without creating the post', async () => {
+      ;(resolveTagIds as jest.Mock).mockRejectedValue(new MissingTagScopeError('tag', 'brand-new'))
+
+      const result = await call('create_post', { title: 'Hello', content: '# Hello', tags: ['brand-new'] }, authInfo(DRAFTS_ONLY))
+
+      expect(result.isError).toBe(true)
+      expect(result.content[0].text).toContain('tags:write')
+      expect(result.content[0].text).toContain('brand-new')
+      expect(mockCreate).not.toHaveBeenCalled()
+    })
+
     it('rejects a token with no author user id', async () => {
       const auth = { ...authInfo(PUBLISHER), extra: {} }
 
@@ -247,6 +270,18 @@ describe('registerBlogTools', () => {
       expect(data.updatedAt).toBeInstanceOf(Date)
       expect(generateUniqueSlug).not.toHaveBeenCalled()
       expect(resolveTagIds).not.toHaveBeenCalled()
+    })
+
+    it('returns a tool error for a new category without tags:write, without updating', async () => {
+      mockFindUnique.mockResolvedValue({ id: 'post-1', published: false })
+      ;(resolveCategoryIds as jest.Mock).mockRejectedValue(new MissingTagScopeError('category', 'brand-new'))
+
+      const result = await call('update_post', { id: 'post-1', categories: ['brand-new'] }, authInfo(DRAFTS_ONLY))
+
+      expect(result.isError).toBe(true)
+      expect(result.content[0].text).toContain('tags:write')
+      expect(resolveCategoryIds).toHaveBeenCalledWith(['brand-new'], { allowCreate: false })
+      expect(mockUpdate).not.toHaveBeenCalled()
     })
 
     it('regenerates the slug when the title changes and replaces tags when given', async () => {

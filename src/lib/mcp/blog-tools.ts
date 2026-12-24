@@ -4,8 +4,14 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { generateUniqueSlug } from '@/lib/slug'
 import { resolveCategoryIds, resolveTagIds } from '@/lib/post-relations'
-import { missingPostScopes, type PostAction, type PostPermissionContext } from '@/lib/post-permissions'
+import {
+  MissingTagScopeError,
+  missingPostScopes,
+  type PostAction,
+  type PostPermissionContext,
+} from '@/lib/post-permissions'
 import { scopeAllows } from '@/lib/service-account-scopes'
+import { httpsUrlSchema } from '@/lib/post-input'
 
 /** An expected tool failure whose message is safe to show the caller. */
 class ToolError extends Error {}
@@ -66,6 +72,7 @@ async function run(toolName: string, body: () => Promise<unknown>) {
     return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] }
   } catch (error) {
     if (error instanceof ToolError) return errorResult(error.message)
+    if (error instanceof MissingTagScopeError) return errorResult(`Forbidden: ${error.message}`)
     if (isPrismaError(error, 'P2002')) return errorResult('A post with a similar title already exists')
     console.error(`MCP tool ${toolName} failed:`, error)
     return errorResult(`${toolName} failed due to an internal error`)
@@ -76,6 +83,11 @@ async function findPostState(id: string) {
   const post = await prisma.post.findUnique({ where: { id }, select: { id: true, published: true } })
   if (!post) throw new ToolError(`Post not found: ${id}`)
   return post
+}
+
+/** Tokens need tags:write to create new tags/categories; existing ones can always be attached. */
+function tagOptions(authInfo: AuthInfo) {
+  return { allowCreate: scopeAllows(authInfo.scopes, 'tags:write') }
 }
 
 /** Write guard for drafts-only callers: the write only matches while the post is still a draft. */
@@ -89,7 +101,7 @@ const contentSchema = z.string().min(1).max(200_000).describe('Post body in mark
 const excerptSchema = z.string().max(1000)
 const namesSchema = z.array(z.string().max(50)).max(20)
 // https only: the URL ends up in <img> and in the article's JSON-LD
-const imageUrlSchema = z.url({ protocol: /^https$/ })
+const imageUrlSchema = httpsUrlSchema.pipe(z.url({ protocol: /^https$/ }))
 
 const RACE_MESSAGE =
   'Post was deleted or published before the change could be applied; drafts-only tokens cannot modify published posts'
@@ -145,7 +157,7 @@ export function registerBlogTools(server: McpServer) {
     {
       title: 'Create post',
       description:
-        'Create a blog post. `content` is markdown. Tags and categories are names (created if missing). ' +
+        'Create a blog post. `content` is markdown. Tags and categories are names; new ones are created only with scope tags:write. ' +
         'Requires scope posts:write; creating it with published: true also requires posts:publish.',
       inputSchema: z.object({
         title: titleSchema,
@@ -166,7 +178,10 @@ export function registerBlogTools(server: McpServer) {
         if (typeof authorId !== 'string') throw new ToolError('Token has no associated author')
 
         const slug = await generateUniqueSlug(title)
-        const [tagIds, categoryIds] = await Promise.all([resolveTagIds(tags), resolveCategoryIds(categories)])
+        const [tagIds, categoryIds] = await Promise.all([
+          resolveTagIds(tags, tagOptions(authInfo)),
+          resolveCategoryIds(categories, tagOptions(authInfo)),
+        ])
 
         const post = await prisma.post.create({
           data: {
@@ -191,7 +206,8 @@ export function registerBlogTools(server: McpServer) {
     {
       title: 'Update post',
       description:
-        'Update a blog post. Only the fields you pass change; tags and categories, when passed, replace the existing ones. ' +
+        'Update a blog post. Only the fields you pass change; tags and categories, when passed, replace the existing ones ' +
+        '(new names are created only with scope tags:write). ' +
         '`content` is markdown. Requires scope posts:write; editing a published post, or publishing/unpublishing, also requires posts:publish.',
       inputSchema: z.object({
         id: z.string().min(1),
@@ -223,8 +239,8 @@ export function registerBlogTools(server: McpServer) {
         if (excerpt !== undefined) data.excerpt = excerpt
         if (featuredImage !== undefined) data.featuredImage = featuredImage
         if (published !== undefined) data.published = published
-        if (tags !== undefined) data.tags = { set: await resolveTagIds(tags) }
-        if (categories !== undefined) data.categories = { set: await resolveCategoryIds(categories) }
+        if (tags !== undefined) data.tags = { set: await resolveTagIds(tags, tagOptions(authInfo)) }
+        if (categories !== undefined) data.categories = { set: await resolveCategoryIds(categories, tagOptions(authInfo)) }
 
         try {
           const post = await prisma.post.update({ where: draftGuard(authInfo, id), data, select: postSelect })

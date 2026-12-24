@@ -146,6 +146,14 @@ export function postWriteWhere(session: Awaited<ReturnType<typeof requireAuth>>,
 }
 
 /**
+ * Whether the session may create new tags/categories while writing a post.
+ * Sessions can; tokens need tags:write (attaching existing ones needs only the post scopes).
+ */
+export function canCreateTags(session: Awaited<ReturnType<typeof requireAuth>>): boolean {
+  return !('serviceAccount' in session) || scopeAllows(session.serviceAccount.scopes, 'tags:write')
+}
+
+/**
  * Whether an error is Prisma's "record to update/delete not found" (P2025).
  */
 export function isRecordNotFoundError(error: unknown): boolean {

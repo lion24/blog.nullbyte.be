@@ -44,3 +44,14 @@ export function missingPostScopes(
 
   return required.filter((scope) => !scopeAllows(scopes, scope))
 }
+
+/**
+ * A service-account token tried to create a tag or category it may not create:
+ * attaching existing ones needs only the post scopes, creating new ones needs `tags:write`.
+ */
+export class MissingTagScopeError extends Error {
+  constructor(kind: 'tag' | 'category', name: string) {
+    super(`Missing required scope tags:write to create the new ${kind} "${name}"`)
+    this.name = 'MissingTagScopeError'
+  }
+}

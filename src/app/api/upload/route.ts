@@ -1,5 +1,7 @@
 import { handleUpload, type HandleUploadBody } from '@vercel/blob/client';
 import { NextResponse } from 'next/server';
+import { requireAdminScope, UnauthorizedError, ForbiddenError } from '@/lib/auth';
+import { createErrorResponse } from '@/lib/errors';
 
 /**
  * Client-side direct upload to Vercel Blob
@@ -10,21 +12,26 @@ import { NextResponse } from 'next/server';
  * 3. Supports files up to 5TB
  *
  * The file never goes through the serverless function, only metadata does.
+ *
+ * Only token generation is authenticated (admin session, or a token with
+ * posts:write). Vercel Blob's upload-completed callback hits this route without
+ * cookies; handleUpload verifies its signature instead.
  */
 export async function POST(request: Request): Promise<NextResponse> {
-  const body = (await request.json()) as HandleUploadBody;
+  let body: HandleUploadBody;
+  try {
+    body = (await request.json()) as HandleUploadBody;
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
 
   try {
     const jsonResponse = await handleUpload({
       body,
       request,
       onBeforeGenerateToken: async () => {
-        // Generate secure token for client-side upload
-        // This is where you can add authentication checks
-
-        // Optional: Validate user session here
-        // const session = await getServerSession(authOptions);
-        // if (!session) throw new Error('Unauthorized');
+        // Throws UnauthorizedError/ForbiddenError, so no token is generated
+        await requireAdminScope('posts:write');
 
         return {
           // Allowed MIME types for upload
@@ -76,9 +83,16 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     return NextResponse.json(jsonResponse);
   } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(createErrorResponse(error.code, error.message), { status: 401 });
+    }
+    if (error instanceof ForbiddenError) {
+      return NextResponse.json(createErrorResponse(error.code, error.message), { status: 403 });
+    }
+
     console.error('Upload error:', error);
     return NextResponse.json(
-      { error: (error as Error).message || 'Upload failed' },
+      { error: 'Upload failed' },
       { status: 400 }
     );
   }

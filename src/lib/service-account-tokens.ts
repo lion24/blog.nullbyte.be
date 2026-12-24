@@ -1,4 +1,4 @@
-import { randomBytes } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import bcrypt from 'bcrypt'
 
 const TOKEN_PREFIX = 'sa_'
@@ -8,6 +8,7 @@ const SALT_ROUNDS = 12
 export interface GeneratedToken {
   token: string // The plain-text token to give to the user (only shown once)
   tokenHash: string // The hashed version to store in the database
+  tokenLookup: string // SHA-256 of the token, stored for O(1) lookup
 }
 
 /**
@@ -31,7 +32,17 @@ export async function generateServiceAccountToken(): Promise<GeneratedToken> {
   return {
     token,
     tokenHash,
+    tokenLookup: computeTokenLookup(token),
   }
+}
+
+/**
+ * Lookup key for a token: its hex SHA-256. Safe to store unsalted because
+ * tokens are 256-bit random, so the hash can't be brute-forced; bcrypt
+ * (`tokenHash`) is still checked after the lookup.
+ */
+export function computeTokenLookup(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
 }
 
 /**

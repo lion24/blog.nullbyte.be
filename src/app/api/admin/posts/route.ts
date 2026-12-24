@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { requireAdminScope, assertPostPermission, UnauthorizedError, ForbiddenError } from '@/lib/auth'
+import { requireAdminScope, assertPostPermission, canCreateTags, UnauthorizedError, ForbiddenError } from '@/lib/auth'
 import { calculateReadingTime } from '@/lib/reading-time'
 import { ErrorCode, createErrorResponse } from '@/lib/errors'
 import { generateUniqueSlug } from '@/lib/slug'
 import { resolveCategoryIds, resolveTagIds } from '@/lib/post-relations'
+import { MissingTagScopeError } from '@/lib/post-permissions'
+import { validatePostInput } from '@/lib/post-input'
 
 /**
  * GET /api/admin/posts
@@ -114,6 +116,15 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
+
+    const invalid = validatePostInput(body)
+    if (invalid) {
+      return NextResponse.json(
+        createErrorResponse(ErrorCode.INVALID_INPUT, invalid),
+        { status: 400 }
+      )
+    }
+
     const { title, content, excerpt, featuredImage, published, tags, categories } = body
 
     // Scoped tokens need posts:publish to create a published post
@@ -132,9 +143,11 @@ export async function POST(request: NextRequest) {
 
     // Resolve tag/category names to IDs (case-insensitive on name, with slug
     // fallback for legacy tags whose name and slug got out of sync).
+    // Tokens need tags:write to create new ones.
+    const allowCreate = canCreateTags(session)
     const [tagIds, categoryIds] = await Promise.all([
-      resolveTagIds(tags),
-      resolveCategoryIds(categories),
+      resolveTagIds(tags, { allowCreate }),
+      resolveCategoryIds(categories, { allowCreate }),
     ])
 
     const post = await prisma.post.create({
@@ -169,6 +182,12 @@ export async function POST(request: NextRequest) {
     if (error instanceof ForbiddenError) {
       return NextResponse.json(
         createErrorResponse(error.code, error.message),
+        { status: 403 }
+      )
+    }
+    if (error instanceof MissingTagScopeError) {
+      return NextResponse.json(
+        createErrorResponse(ErrorCode.FORBIDDEN, error.message),
         { status: 403 }
       )
     }

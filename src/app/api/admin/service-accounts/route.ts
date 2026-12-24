@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
     const { name, description, scopes } = validation.data
 
     // Generate token
-    const { token, tokenHash } = await generateServiceAccountToken()
+    const { token, tokenHash, tokenLookup } = await generateServiceAccountToken()
 
     // Create service account
     const serviceAccount = await prisma.serviceAccount.create({
@@ -93,6 +93,7 @@ export async function POST(request: NextRequest) {
         name,
         description,
         tokenHash,
+        tokenLookup,
         scopes,
         createdById: auth.userId,
       },
