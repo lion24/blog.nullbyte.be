@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { requireAdmin, UnauthorizedError, ForbiddenError } from '@/lib/auth'
+import { requireAdminScope, UnauthorizedError, ForbiddenError } from '@/lib/auth'
 import { Role } from '@prisma/client'
 import { ErrorCode, createErrorResponse } from '@/lib/errors'
 
@@ -11,7 +11,7 @@ import { ErrorCode, createErrorResponse } from '@/lib/errors'
 export async function GET() {
   try {
     // Check if user is admin (throws UnauthorizedError or ForbiddenError if not)
-    await requireAdmin()
+    await requireAdminScope('users:read')
 
     const users = await prisma.user.findMany({
       select: {
@@ -58,8 +58,8 @@ export async function GET() {
  */
 export async function PATCH(request: NextRequest) {
   try {
-    // Check if user is admin (throws UnauthorizedError or ForbiddenError if not)
-    await requireAdmin()
+    // Changing roles is admin-only: scoped tokens need admin:full
+    await requireAdminScope('admin:full')
 
     const body = await request.json()
     const { userId, role } = body

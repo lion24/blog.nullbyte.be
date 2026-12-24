@@ -954,6 +954,7 @@ components:
             enum:
               - posts:read
               - posts:write
+              - posts:publish
               - posts:delete
               - tags:read
               - tags:write

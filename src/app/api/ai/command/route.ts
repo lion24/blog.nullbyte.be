@@ -20,6 +20,9 @@ import { type SlateEditor, createSlateEditor, nanoid } from 'platejs';
 import { z } from 'zod';
 
 import { BaseEditorKit } from '@/components/editor/editor-base-kit';
+import { resolveOpenAIModel } from '@/lib/ai-models';
+import { ForbiddenError, UnauthorizedError, requireAdminScope } from '@/lib/auth';
+import { createErrorResponse } from '@/lib/errors';
 import { markdownJoinerTransform } from '@/lib/markdown-joiner-transform';
 
 import {
@@ -30,7 +33,23 @@ import {
 } from './prompts';
 
 export async function POST(req: NextRequest) {
-  const { ctx, messages: messagesRaw, model = 'gpt-4o-mini' } = await req.json();
+  try {
+    await requireAdminScope('posts:write');
+  } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(createErrorResponse(error.code, error.message), { status: 401 });
+    }
+    if (error instanceof ForbiddenError) {
+      return NextResponse.json(createErrorResponse(error.code, error.message), { status: 403 });
+    }
+    throw error;
+  }
+
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body.ctx !== 'object' || body.ctx === null) {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  }
+  const { ctx, messages: messagesRaw, model } = body;
 
   const { children, selection, toolName: toolNameParam } = ctx;
 
@@ -53,7 +72,7 @@ export async function POST(req: NextRequest) {
 
   // Configure OpenAI with API key
   const openaiProvider = createOpenAI({ apiKey });
-  const llm = openaiProvider(model);
+  const llm = openaiProvider(resolveOpenAIModel(model));
 
   try {
     const stream = createUIMessageStream<ChatMessage>({

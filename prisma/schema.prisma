@@ -89,6 +89,7 @@ model ServiceAccount {
   name        String
   description String?
   tokenHash   String   @unique
+  tokenLookup String?  @unique // hex SHA-256 of the token, for O(1) lookup
   scopes      String[]
   revoked     Boolean  @default(false)
   lastUsedAt  DateTime?

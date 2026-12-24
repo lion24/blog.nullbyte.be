@@ -26,7 +26,9 @@ export default async function PostLayout({ children, params }: Props) {
   const { slug, locale } = await params
   const post = await getPost(slug)
 
-  if (!post) {
+  // Drafts 404 in the page, but the layout still wraps that response: emit no
+  // structured data for them, or the draft's title and excerpt would leak.
+  if (!post || !post.published) {
     return children
   }
 
@@ -79,7 +81,7 @@ export default async function PostLayout({ children, params }: Props) {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
       />
       {children}
     </>

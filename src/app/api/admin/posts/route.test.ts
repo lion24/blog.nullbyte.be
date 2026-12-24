@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { GET, POST } from './route'
 import { prisma } from '@/lib/prisma'
-import { requireAdmin, UnauthorizedError, ForbiddenError } from '@/lib/auth'
+import { requireAdminScope, UnauthorizedError, ForbiddenError } from '@/lib/auth'
 import { Role } from '@prisma/client'
 import { ErrorCode } from '@/lib/errors'
 
@@ -19,7 +19,8 @@ jest.mock('@/lib/prisma', () => ({
 jest.mock('@/lib/auth', () => {
   const { ErrorCode } = jest.requireActual('@/lib/errors')
   return {
-    requireAdmin: jest.fn(),
+    requireAdminScope: jest.fn(),
+    assertPostPermission: jest.fn(),
     UnauthorizedError: class UnauthorizedError extends Error {
       code = ErrorCode.UNAUTHORIZED
       constructor(message = 'Unauthorized - Authentication required') {
@@ -46,7 +47,7 @@ jest.mock('@/lib/reading-time', () => ({
   calculateReadingTime: jest.fn(() => 5),
 }))
 
-const mockRequireAdmin = requireAdmin as jest.MockedFunction<typeof requireAdmin>
+const mockRequireAdminScope = requireAdminScope as jest.MockedFunction<typeof requireAdminScope>
 const mockPrismaPostFindMany = prisma.post.findMany as jest.MockedFunction<typeof prisma.post.findMany>
 const mockPrismaPostCreate = prisma.post.create as jest.MockedFunction<typeof prisma.post.create>
 
@@ -89,7 +90,7 @@ describe('GET /api/admin/posts', () => {
   ]
 
   it('should return all posts when user is authenticated as admin', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockPrismaPostFindMany.mockResolvedValue(mockPosts as any)
 
@@ -106,12 +107,13 @@ describe('GET /api/admin/posts', () => {
     expect(Array.isArray(data)).toBe(true)
     expect(data).toHaveLength(1)
     expect(data[0].title).toBe('Test Post 1')
-    expect(mockRequireAdmin).toHaveBeenCalledTimes(1)
+    expect(mockRequireAdminScope).toHaveBeenCalledTimes(1)
+    expect(mockRequireAdminScope).toHaveBeenCalledWith('posts:read')
     expect(mockPrismaPostFindMany).toHaveBeenCalledTimes(1)
   })
 
   it('should return 401 when user is not authenticated', async () => {
-    mockRequireAdmin.mockRejectedValue(new UnauthorizedError())
+    mockRequireAdminScope.mockRejectedValue(new UnauthorizedError())
 
     const request = {
       nextUrl: {
@@ -129,7 +131,7 @@ describe('GET /api/admin/posts', () => {
   })
 
   it('should return 403 when user is not admin', async () => {
-    mockRequireAdmin.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
+    mockRequireAdminScope.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
 
     const request = {
       nextUrl: {
@@ -147,7 +149,7 @@ describe('GET /api/admin/posts', () => {
   })
 
   it('should filter by published status when query param provided', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockPrismaPostFindMany.mockResolvedValue(mockPosts as any)
 
@@ -167,7 +169,7 @@ describe('GET /api/admin/posts', () => {
   })
 
   it('should limit results when limit query param provided', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockPrismaPostFindMany.mockResolvedValue(mockPosts as any)
 
@@ -193,7 +195,7 @@ describe('POST /api/admin/posts', () => {
   })
 
   it('should return 401 when user is not authenticated', async () => {
-    mockRequireAdmin.mockRejectedValue(new UnauthorizedError())
+    mockRequireAdminScope.mockRejectedValue(new UnauthorizedError())
 
     const request = {
       json: async () => ({
@@ -211,7 +213,7 @@ describe('POST /api/admin/posts', () => {
   })
 
   it('should return 403 when user is not admin', async () => {
-    mockRequireAdmin.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
+    mockRequireAdminScope.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
 
     const request = {
       json: async () => ({

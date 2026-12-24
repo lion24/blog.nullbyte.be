@@ -7,6 +7,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from './auth-options'
 import { prisma } from './prisma'
 import { verifyBearerToken } from './verify-bearer-token'
+import { scopeAllows } from './service-account-scopes'
 
 export type AuthMethod = 'session' | 'bearer-token'
 
@@ -92,6 +93,11 @@ export async function requireAdminAuth(request: Request): Promise<AuthResult> {
   const auth = await requireAuth(request)
   
   if (auth.role !== 'ADMIN') {
+    throw new Error('Forbidden')
+  }
+
+  // Service-account management requires a session or an admin:full token
+  if (auth.method === 'bearer-token' && !scopeAllows(auth.serviceAccountScopes ?? [], 'admin:full')) {
     throw new Error('Forbidden')
   }
   

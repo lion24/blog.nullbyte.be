@@ -4,11 +4,28 @@ import { generateText } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
 import { NextResponse } from 'next/server';
 
+import { resolveOpenAIModel } from '@/lib/ai-models';
+import { ForbiddenError, UnauthorizedError, requireAdminScope } from '@/lib/auth';
+import { createErrorResponse } from '@/lib/errors';
+
 export async function POST(req: NextRequest) {
-  const {
-    model = 'gpt-4o-mini',
-    prompt,
-  } = await req.json();
+  try {
+    await requireAdminScope('posts:write');
+  } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(createErrorResponse(error.code, error.message), { status: 401 });
+    }
+    if (error instanceof ForbiddenError) {
+      return NextResponse.json(createErrorResponse(error.code, error.message), { status: 403 });
+    }
+    throw error;
+  }
+
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  }
+  const { model, prompt } = body;
 
   const apiKey = process.env.OPENAI_API_KEY;
 
@@ -24,7 +41,7 @@ export async function POST(req: NextRequest) {
     
     const result = await generateText({
       abortSignal: req.signal,
-      model: openaiProvider(model),
+      model: openaiProvider(resolveOpenAIModel(model)),
       prompt: prompt,
       system: `You are an advanced AI writing assistant, similar to VSCode Copilot but for general text. Your task is to predict and generate the next part of the text based on the given context.
         

@@ -2,6 +2,12 @@ import 'server-only'
 
 import { prisma } from './prisma'
 import { slugify } from './slug'
+import { MissingTagScopeError } from './post-permissions'
+
+export interface ResolveOptions {
+  /** Create names that don't exist yet. When false, an unknown name throws MissingTagScopeError. */
+  allowCreate: boolean
+}
 
 /**
  * Resolve free-form tag names to existing-or-newly-created Tag IDs.
@@ -16,7 +22,8 @@ import { slugify } from './slug'
  * OR predicate this normalization needs.
  */
 export async function resolveTagIds(
-  names: string[] | undefined
+  names: string[] | undefined,
+  { allowCreate }: ResolveOptions
 ): Promise<{ id: string }[]> {
   if (!names?.length) return []
   const out: { id: string }[] = []
@@ -40,6 +47,7 @@ export async function resolveTagIds(
     if (existing) {
       out.push({ id: existing.id })
     } else {
+      if (!allowCreate) throw new MissingTagScopeError('tag', name)
       const created = await prisma.tag.create({
         data: { name, slug },
         select: { id: true },
@@ -51,7 +59,8 @@ export async function resolveTagIds(
 }
 
 export async function resolveCategoryIds(
-  names: string[] | undefined
+  names: string[] | undefined,
+  { allowCreate }: ResolveOptions
 ): Promise<{ id: string }[]> {
   if (!names?.length) return []
   const out: { id: string }[] = []
@@ -75,6 +84,7 @@ export async function resolveCategoryIds(
     if (existing) {
       out.push({ id: existing.id })
     } else {
+      if (!allowCreate) throw new MissingTagScopeError('category', name)
       const created = await prisma.category.create({
         data: { name, slug },
         select: { id: true },
