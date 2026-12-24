@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { GET, PATCH } from './route'
 import { prisma } from '@/lib/prisma'
-import { requireAdmin, UnauthorizedError, ForbiddenError } from '@/lib/auth'
+import { requireAdminScope, UnauthorizedError, ForbiddenError } from '@/lib/auth'
 import { Role } from '@prisma/client'
 import { ErrorCode } from '@/lib/errors'
 
@@ -18,7 +18,7 @@ jest.mock('@/lib/prisma', () => ({
 jest.mock('@/lib/auth', () => {
   const { ErrorCode } = jest.requireActual('@/lib/errors')
   return {
-    requireAdmin: jest.fn(),
+    requireAdminScope: jest.fn(),
     UnauthorizedError: class UnauthorizedError extends Error {
       code = ErrorCode.UNAUTHORIZED
       constructor(message = 'Unauthorized - Authentication required') {
@@ -36,7 +36,7 @@ jest.mock('@/lib/auth', () => {
   }
 })
 
-const mockRequireAdmin = requireAdmin as jest.MockedFunction<typeof requireAdmin>
+const mockRequireAdminScope = requireAdminScope as jest.MockedFunction<typeof requireAdminScope>
 const mockPrismaUserFindMany = prisma.user.findMany as jest.MockedFunction<typeof prisma.user.findMany>
 const mockPrismaUserUpdate = prisma.user.update as jest.MockedFunction<typeof prisma.user.update>
 
@@ -77,7 +77,7 @@ describe('GET /api/admin/users', () => {
   ]
 
   it('should return all users when user is admin', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockPrismaUserFindMany.mockResolvedValue(mockUsers as any)
 
@@ -88,7 +88,8 @@ describe('GET /api/admin/users', () => {
     expect(data).toHaveLength(2)
     expect(data[0].email).toBe('admin@example.com')
     expect(data[1].email).toBe('reader@example.com')
-    expect(mockRequireAdmin).toHaveBeenCalledTimes(1)
+    expect(mockRequireAdminScope).toHaveBeenCalledTimes(1)
+    expect(mockRequireAdminScope).toHaveBeenCalledWith('users:read')
     expect(mockPrismaUserFindMany).toHaveBeenCalledWith({
       select: {
         id: true,
@@ -106,7 +107,7 @@ describe('GET /api/admin/users', () => {
   })
 
   it('should return 401 when user is not authenticated', async () => {
-    mockRequireAdmin.mockRejectedValue(new UnauthorizedError())
+    mockRequireAdminScope.mockRejectedValue(new UnauthorizedError())
 
     const response = await GET()
     const data = await response.json()
@@ -118,7 +119,7 @@ describe('GET /api/admin/users', () => {
   })
 
   it('should return 403 when user is not admin', async () => {
-    mockRequireAdmin.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
+    mockRequireAdminScope.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
 
     const response = await GET()
     const data = await response.json()
@@ -130,7 +131,7 @@ describe('GET /api/admin/users', () => {
   })
 
   it('should return 500 when database operation fails', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     mockPrismaUserFindMany.mockRejectedValue(new Error('Database error'))
 
     const response = await GET()
@@ -175,7 +176,7 @@ describe('PATCH /api/admin/users', () => {
   }
 
   it('should update user role successfully when user is admin', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockPrismaUserUpdate.mockResolvedValue(mockUpdatedUser as any)
 
@@ -190,7 +191,8 @@ describe('PATCH /api/admin/users', () => {
     expect(response.status).toBe(200)
     expect(data.id).toBe('user-123')
     expect(data.role).toBe(Role.ADMIN)
-    expect(mockRequireAdmin).toHaveBeenCalledTimes(1)
+    expect(mockRequireAdminScope).toHaveBeenCalledTimes(1)
+    expect(mockRequireAdminScope).toHaveBeenCalledWith('admin:full')
     expect(mockPrismaUserUpdate).toHaveBeenCalledWith({
       where: { id: 'user-123' },
       data: { role: Role.ADMIN },
@@ -204,7 +206,7 @@ describe('PATCH /api/admin/users', () => {
   })
 
   it('should return 401 when user is not authenticated', async () => {
-    mockRequireAdmin.mockRejectedValue(new UnauthorizedError())
+    mockRequireAdminScope.mockRejectedValue(new UnauthorizedError())
 
     const request = createMockRequest({
       userId: 'user-123',
@@ -221,7 +223,7 @@ describe('PATCH /api/admin/users', () => {
   })
 
   it('should return 403 when user is not admin', async () => {
-    mockRequireAdmin.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
+    mockRequireAdminScope.mockRejectedValue(new ForbiddenError('Required role: ADMIN'))
 
     const request = createMockRequest({
       userId: 'user-123',
@@ -238,7 +240,7 @@ describe('PATCH /api/admin/users', () => {
   })
 
   it('should return 400 when userId is missing', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
 
     const request = createMockRequest({
       role: Role.ADMIN,
@@ -254,7 +256,7 @@ describe('PATCH /api/admin/users', () => {
   })
 
   it('should return 400 when role is missing', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
 
     const request = createMockRequest({
       userId: 'user-123',
@@ -270,7 +272,7 @@ describe('PATCH /api/admin/users', () => {
   })
 
   it('should return 400 when role is invalid', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
 
     const request = createMockRequest({
       userId: 'user-123',
@@ -287,7 +289,7 @@ describe('PATCH /api/admin/users', () => {
   })
 
   it('should accept READER role', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     mockPrismaUserUpdate.mockResolvedValue({
       ...mockUpdatedUser,
       role: Role.READER,
@@ -307,7 +309,7 @@ describe('PATCH /api/admin/users', () => {
   })
 
   it('should return 500 when database operation fails', async () => {
-    mockRequireAdmin.mockResolvedValue(mockSession)
+    mockRequireAdminScope.mockResolvedValue(mockSession)
     mockPrismaUserUpdate.mockRejectedValue(new Error('Database error'))
 
     const request = createMockRequest({

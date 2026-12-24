@@ -5,6 +5,8 @@ import { ErrorCode } from "@/lib/errors"
 import { verifyBearerToken } from "@/lib/verify-bearer-token"
 import { prisma } from "@/lib/prisma"
 import { headers } from "next/headers"
+import { scopeAllows, type ServiceAccountScope } from "@/lib/service-account-scopes"
+import { missingPostScopes, type PostAction, type PostPermissionContext } from "@/lib/post-permissions"
 
 /**
  * Custom error for unauthorized access (401)
@@ -99,6 +101,55 @@ export async function requireRole(roles: Role[]) {
  */
 export async function requireAdmin() {
   return requireRole([Role.ADMIN])
+}
+
+/**
+ * Require admin role and, for service-account tokens, the given scope.
+ * Interactive sessions (no serviceAccount) keep full admin access.
+ */
+export async function requireAdminScope(scope: ServiceAccountScope) {
+  const session = await requireAdmin()
+
+  if ('serviceAccount' in session && !scopeAllows(session.serviceAccount.scopes, scope)) {
+    throw new ForbiddenError(`Missing required scope: ${scope}`)
+  }
+
+  return session
+}
+
+/**
+ * Enforce the post-permission policy for the current session.
+ * Throws ForbiddenError listing the missing scopes.
+ */
+export function assertPostPermission(
+  session: Awaited<ReturnType<typeof requireAuth>>,
+  action: PostAction,
+  ctx: PostPermissionContext
+) {
+  const scopes = 'serviceAccount' in session ? session.serviceAccount.scopes : undefined
+  const missing = missingPostScopes(scopes, action, ctx)
+
+  if (missing.length > 0) {
+    throw new ForbiddenError(`Missing required scope(s): ${missing.join(', ')}`)
+  }
+}
+
+/**
+ * `where` for a post write. Tokens without posts:publish only match drafts, so a
+ * post published between the permission check and the write is left untouched
+ * (Prisma raises P2025 instead).
+ */
+export function postWriteWhere(session: Awaited<ReturnType<typeof requireAuth>>, id: string) {
+  const draftsOnly =
+    'serviceAccount' in session && !scopeAllows(session.serviceAccount.scopes, 'posts:publish')
+  return draftsOnly ? { id, published: false } : { id }
+}
+
+/**
+ * Whether an error is Prisma's "record to update/delete not found" (P2025).
+ */
+export function isRecordNotFoundError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025'
 }
 
 /**

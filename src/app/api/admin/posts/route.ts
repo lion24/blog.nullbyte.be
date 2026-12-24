@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { requireAdmin, UnauthorizedError, ForbiddenError } from '@/lib/auth'
+import { requireAdminScope, assertPostPermission, UnauthorizedError, ForbiddenError } from '@/lib/auth'
 import { calculateReadingTime } from '@/lib/reading-time'
 import { ErrorCode, createErrorResponse } from '@/lib/errors'
 import { generateUniqueSlug } from '@/lib/slug'
@@ -13,7 +13,7 @@ import { resolveCategoryIds, resolveTagIds } from '@/lib/post-relations'
 export async function GET(request: NextRequest) {
   try {
     // Require admin authentication for all requests
-    await requireAdmin()
+    await requireAdminScope('posts:read')
 
     const searchParams = request.nextUrl.searchParams
     const published = searchParams.get('published')
@@ -100,7 +100,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     // Check if user is admin (throws UnauthorizedError or ForbiddenError if not)
-    const session = await requireAdmin()
+    const session = await requireAdminScope('posts:write')
 
     const user = await prisma.user.findUnique({
       where: { email: session.user.email! }
@@ -115,6 +115,9 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json()
     const { title, content, excerpt, featuredImage, published, tags, categories } = body
+
+    // Scoped tokens need posts:publish to create a published post
+    assertPostPermission(session, 'create', { willBePublished: published === true })
 
     // Validate required fields
     if (!title || !content) {
@@ -147,7 +150,8 @@ export async function POST(request: NextRequest) {
         categories: { connect: categoryIds },
       },
       include: {
-        author: true,
+        // Never `author: true`: it would return the author's password hash
+        author: { select: { id: true, name: true, email: true, image: true } },
         tags: true,
         categories: true,
       }

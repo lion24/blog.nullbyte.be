@@ -59,17 +59,49 @@ curl http://localhost:3000/api/admin/posts \
 
 ## Available Scopes
 
-Service accounts use scopes to limit what operations they can perform:
+Service accounts use scopes to limit what operations they can perform. Scopes are
+**enforced** on the posts, users and service-account admin endpoints and on the MCP
+server. The read-only API docs (`/api/admin/docs/openapi.json`) accept any valid token.
+Browser sessions of an admin are not scoped and keep full access.
 
 | Scope | Description |
 |-------|-------------|
-| `posts:read` | Read posts (GET endpoints) |
-| `posts:write` | Create and update posts |
-| `posts:delete` | Delete posts |
+| `posts:read` | Read posts, including drafts (GET endpoints, `list_posts`, `get_post`) |
+| `posts:write` | Create and update **draft** posts |
+| `posts:publish` | Publish or unpublish posts, and edit or delete posts that are published. Combine with `posts:write` / `posts:delete` |
+| `posts:delete` | Delete **draft** posts (deleting a published post also needs `posts:publish`) |
 | `tags:read` | Read tags |
 | `tags:write` | Create and update tags |
-| `users:read` | Read user information |
-| `admin:full` | Full admin access (all operations) |
+| `users:read` | Read user information (`GET /api/admin/users`) |
+| `admin:full` | Full admin access: grants every scope above, plus user-role and service-account management |
+
+### Drafts-only semantics
+
+Without `posts:publish`, a token is strictly drafts-only:
+
+- it can create posts only with `published: false` (the default);
+- it can edit only posts that are currently drafts, and cannot change `published`;
+- with `posts:delete`, it can delete only drafts.
+
+Anything else returns `403 Forbidden` with the missing scope(s) in the error message.
+
+If a draft is published by someone else between the permission check and a drafts-only edit or delete, the write is not applied and the API returns `409 Conflict` (the MCP tools return an error).
+
+### Admin-only operations
+
+Changing user roles (`PATCH /api/admin/users`) and managing service accounts
+(`/api/admin/service-accounts`) require an admin browser session or a token with
+`admin:full`. A scoped token can never mint new tokens or promote users.
+
+### Breaking change: scopes are now enforced
+
+Scopes used to be stored but not checked, so every token behaved like `admin:full`.
+Tokens now get `403` for any operation outside their scopes. Review existing tokens:
+
+- a token that publishes posts (such as the GitHub Actions example below) needs `posts:publish`;
+- a token that manages users or service accounts needs `admin:full`.
+
+Scopes can't be edited after creation: create a new token with the right scopes and revoke the old one.
 
 ## API Endpoints
 
@@ -156,7 +188,8 @@ jobs:
             -d '{"published": true}'
 ```
 
-Store the token in GitHub Secrets as `SERVICE_ACCOUNT_TOKEN`.
+Store the token in GitHub Secrets as `SERVICE_ACCOUNT_TOKEN`. Because this sets
+`published`, the token needs `posts:write` **and** `posts:publish`.
 
 ### Node.js Script
 
@@ -205,6 +238,78 @@ if __name__ == '__main__':
     print(posts)
 ```
 
+## Drafts-only Agent Identity
+
+For an AI agent (or any automation) that should prepare posts for human review but
+never publish them, create a dedicated service account without `posts:publish`:
+
+```bash
+curl -X POST https://blog.nullbyte.be/api/admin/service-accounts \
+  -H "Content-Type: application/json" \
+  -H "Cookie: next-auth.session-token=<your-session-token>" \
+  -d '{
+    "name": "Drafts agent",
+    "description": "Agent that writes drafts; a human publishes them",
+    "scopes": ["posts:read", "posts:write"]
+  }'
+```
+
+Add `posts:delete` if the agent should also be able to delete its drafts. The agent
+can read every post but can't publish, unpublish, edit or delete anything published.
+An admin publishes from the admin UI.
+
+## MCP Server
+
+The blog exposes a remote [MCP](https://modelcontextprotocol.io) server (Streamable HTTP) so agents can manage posts with a service-account token:
+
+```
+https://blog.nullbyte.be/api/admin/mcp
+```
+
+- **Auth**: `Authorization: Bearer sa_...` only. Session cookies are ignored. Invalid
+  or missing tokens get `401`. Tokens whose creator is no longer an admin are rejected.
+- **Scopes**: each tool checks the token's scopes with the same rules as the REST API.
+  A missing scope returns a tool error naming it.
+- **Rate limiting**: the endpoint is under `/api/admin`, so the admin API rate limit applies.
+
+| Tool | Required scopes |
+|------|-----------------|
+| `list_posts` `{ published?, limit? }` | `posts:read` |
+| `get_post` `{ id }` (includes markdown `content`) | `posts:read` |
+| `create_post` `{ title, content, excerpt?, featuredImage?, tags?, categories?, published? }` | `posts:write` (+ `posts:publish` if `published: true`) |
+| `update_post` `{ id, ...fields }`: only the fields you pass change | `posts:write` (+ `posts:publish` if the post is or becomes published) |
+| `delete_post` `{ id }` | `posts:delete` (+ `posts:publish` if the post is published) |
+
+Post `content` is markdown (max 200,000 characters). Tags and categories are passed by name (max 20, 50 characters each) and created if missing. `featuredImage` must be an `https://` URL.
+
+### Claude Code
+
+```bash
+export BLOG_MCP_TOKEN=sa_...
+claude mcp add --transport http blog https://blog.nullbyte.be/api/admin/mcp \
+  --header "Authorization: Bearer $BLOG_MCP_TOKEN"
+```
+
+### Other MCP clients
+
+Clients that support remote HTTP servers with custom headers:
+
+```json
+{
+  "mcpServers": {
+    "blog": {
+      "type": "http",
+      "url": "https://blog.nullbyte.be/api/admin/mcp",
+      "headers": {
+        "Authorization": "Bearer sa_your_token_here"
+      }
+    }
+  }
+}
+```
+
+Use a drafts-only token (see above) unless the agent really needs to publish.
+
 ## Security Best Practices
 
 ### Token Storage
@@ -245,8 +350,10 @@ Review these regularly to detect anomalies.
 
 ### 403 Forbidden
 
-- Service account is valid but lacks required scopes
-- Contact admin to update scopes or create new account
+- Service account is valid but lacks required scopes; the error message names the missing scope(s)
+- Publishing, unpublishing, or editing or deleting a published post needs `posts:publish`
+- User-role and service-account management need `admin:full`
+- Ask an admin to create a new account with the right scopes
 
 ### Token Leaked?
 
@@ -273,7 +380,7 @@ If a token is compromised:
 3. Server retrieves all active service accounts
 4. Server compares token against each hash using bcrypt
 5. On match, updates `lastUsedAt` and authenticates as creating user
-6. Request proceeds with user's role and permissions
+6. The creator must still be an admin, and the operation must be allowed by the token's scopes
 
 ### Database Schema
 

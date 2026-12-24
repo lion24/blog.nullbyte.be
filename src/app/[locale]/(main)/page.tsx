@@ -82,7 +82,7 @@ export default async function HomePage({ params }: Props) {
     <div className="bl-logpage">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
       />
       <div className="bl-wrap">
         <header className="bl-repo">
